@@ -1,0 +1,35 @@
+README.md
+  s_66a7ce9f87f58d::t_50ec6840a0ba97 13-20,33
+DwmPdf/MainPage.xaml.cs
+  s_66a7ce9f87f58d::t_8fe22c9beb5037 4-7,9,23-27,29,38-48,54-56,59,93-95,97,111-113,115,128-130,143,157-160,188-213,221,227-229,231
+DwmPdf/DwmPdf.csproj
+  s_66a7ce9f87f58d::t_c5ad9c7092f143 19-22
+DwmPdf/DxgiViewport.cs
+  s_66a7ce9f87f58d::t_20581b098bae39 1-54,56-97
+  s_66a7ce9f87f58d::t_50ec6840a0ba97 55
+DwmPdf/PdfRasterizer.cs
+  s_66a7ce9f87f58d::t_c5ad9c7092f143 5-6,8,12-13,24,27,33-35,37,53-63,65-69,93-97,117-120,123,126-128,130
+  s_66a7ce9f87f58d::t_49fa40e73c9521 7,10
+DwmPdf/TileScene.cs
+  s_66a7ce9f87f58d::t_cf16e51dead40e 23,104,112,223,243,248,256,270,277
+  s_66a7ce9f87f58d::t_a426d6f1282b3c 2,8-9,13-14,17,24-26,49,63,68,107,113,186,199,213,224-225,229,232-242,244-247,249-255,257-269,271-276,278-281
+DwmPdf/TileScene.Dxgi.cs
+  s_66a7ce9f87f58d::t_cf16e51dead40e 16,29-30,34,43,51,58
+  s_66a7ce9f87f58d::t_20581b098bae39 1-15,17-28,31-33,35-42,44-50,52-57,59-78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "f69863cf6672e8aa23b3f9267ae5f34efb07e05d",
+  "prompts": {},
+  "sessions": {
+    "s_66a7ce9f87f58d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c99-67b8-76b1-997b-6f24e678b8cf",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "millfi <millfi@outlook.jp>"
+    }
+  }
+}
