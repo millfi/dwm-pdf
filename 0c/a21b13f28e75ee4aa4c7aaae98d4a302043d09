@@ -1,0 +1,31 @@
+doc/memory-samples.csv
+  s_80da06dcb77b6e::t_ad2337e39f93bf 1-186
+doc/gpu-retention.md
+  s_80da06dcb77b6e::t_e6d5a782158718 40-48
+  s_80da06dcb77b6e::t_2286ea1f288ec6 1-28
+  s_80da06dcb77b6e::t_484587c32eadc5 29-39
+doc/gpu-retention-slots.csv
+  s_80da06dcb77b6e::t_75e6af837462b4 1-62
+doc/memory-profile.svg
+  s_80da06dcb77b6e::t_44d4272c682485 1-99
+doc/memory-profile.md
+  s_80da06dcb77b6e::t_57b349ea601dc1 1-36
+doc/memory-repeat.csv
+  s_80da06dcb77b6e::t_cda657d09c1f86 1-10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "0ca21b13f28e75ee4aa4c7aaae98d4a302043d09",
+  "prompts": {},
+  "sessions": {
+    "s_80da06dcb77b6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22788-6844-74d0-b19b-927644feb671",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "millfi <millfi@outlook.jp>"
+    }
+  }
+}
