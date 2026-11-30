@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "DwmPdf (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "DwmPdf (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}
