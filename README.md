@@ -10,6 +10,14 @@ Windows x64、.NET 10 SDK、Windows SDK 10.0.26100（x64 の fxc.exe とヘッ�
 winapp run DwmPdf -c Release --arch x64 --devtools off --detach
 ```
 
+既定の描画経路は Composition。DXGI スワップチェーン版は次のコマンドで起動する。`UseDxgiSwapChain=true` がプリプロセッサシンボル `DXGI_SWAP_CHAIN` を定義する。
+
+```powershell
+winapp run DwmPdf -c Release --arch x64 -p UseDxgiSwapChain=true --devtools off --detach
+```
+
+DXGI 版は `ScrollView` のスクロール・ズーム位置を受け取り、同じタイルを GPU 上で子 HWND のスワップチェーンに描画して `Present` する。入力と慣性は引き続き `ScrollView` が担当する。子 HWND がビューポートを覆うため、DXGI 版ではスクロールバーを非表示にしている。
+
 ## タッチパッドで確認する
 
 | 操作 | 見るところ |
@@ -22,7 +30,7 @@ winapp run DwmPdf -c Release --arch x64 --devtools off --detach
 
 ## 描画の流れ
 
-- WinUI の `ScrollView` が内部の Composition `InteractionTracker` で移動・拡縮する。コンテンツ直下の Grid が変換を受け、その子の Canvas にタイルの Visual を置く。[Microsoft の解説](https://learn.microsoft.com/windows/apps/develop/ui/controls/scroll-controls)
+- Composition 版では WinUI の `ScrollView` が内部の Composition `InteractionTracker` で移動・拡縮する。コンテンツ直下の Grid が変換を受け、その子の Canvas にタイルの Visual を置く。[Microsoft の解説](https://learn.microsoft.com/windows/apps/develop/ui/controls/scroll-controls)
 - 表示要求を最新のものに置き換え、ワーカーは低解像度のページ画像、可視タイル、余白の順に描く。先読みは過去のタイル公開時間の p95 と表示範囲の四辺の移動から予測する。詳細タイルは原則 384 px 角で 1 px の重なりを持ち、公開面の予算は 96 MiB。
 - **GPU 輪郭** は PdfPig のバイナリで文字配置とフォント輪郭を読み、Win2D のピクセルシェーダーで二次 Bézier と水平レイの交差を数える。Slug の考え方を使った簡易版で、水平 4 バンドと nonzero winding を使う。各軸 2 倍で描画した不透明面を線形サンプリングで 2×2 平均する。[Slug の原論文](https://jcgt.org/published/0006/02/02/)
 - **Windows PDF** は画像、透明効果、回転ページ、対応範囲外の文字や命令を含むページをページ単位で担当する。`Windows.Data.Pdf` で必要な矩形を各軸 2 倍で描き、同じタイル公開経路へ渡す。プレビューはどちらのページも Windows PDF で描く。

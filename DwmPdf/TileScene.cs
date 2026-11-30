@@ -1,26 +1,30 @@
 using System.Diagnostics;
-using System.Numerics;
+#if !DXGI_SWAP_CHAIN
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.UI.Composition;
 using Microsoft.UI;
 using Microsoft.UI.Composition;
-using Windows.Foundation;
 using Windows.Storage;
+#endif
+using Windows.Foundation;
 
 namespace DwmPdf;
 
-// The UI owns the Visual tree. Replacing the plan never waits for the current GPU job.
-internal sealed class TileScene
+// The UI owns the published tiles. Replacing the plan never waits for the current GPU job.
+internal sealed partial class TileScene
 {
     private const long Budget = 96L * 1024 * 1024;
+#if !DXGI_SWAP_CHAIN
     private sealed record Published(Tile Tile, SpriteVisual Visual, CompositionSurfaceBrush Brush,
         CompositionDrawingSurface Surface);
     private readonly Compositor _compositor;
     private readonly CompositionGraphicsDevice _graphics;
-    private readonly PdfRasterizer _raster;
     private readonly CompositionColorBrush _paper;
+    private readonly Dictionary<int, SpriteVisual> _pages = [];
+    public ContainerVisual Root { get; }
+#endif
+    private readonly PdfRasterizer _raster;
     private readonly CancellationTokenSource _stop = new();
-    private readonly Dictionary<int, SpriteVisual> _pageVisuals = [];
     private readonly Dictionary<int, string> _backend = [];
     private readonly Dictionary<TileKey, Published> _cache = [];
     private readonly Dictionary<TileKey, long> _requestedAt = [];
@@ -35,7 +39,6 @@ internal sealed class TileScene
     private long _lastTime, _bytes;
     private int _visiblePage;
 
-    public ContainerVisual Root { get; }
     public DocumentLayout Layout => _raster.Layout;
     public bool Delay { get; set; }
     public double LatencyMs { get; private set; } = 100;
@@ -43,6 +46,7 @@ internal sealed class TileScene
     public event Action? PublishedTile;
     public event Action<string>? RenderError;
 
+#if !DXGI_SWAP_CHAIN
     private TileScene(Compositor compositor, CompositionGraphicsDevice graphics, PdfRasterizer raster)
     {
         (_compositor, _graphics, _raster) = (compositor, graphics, raster);
@@ -56,11 +60,12 @@ internal sealed class TileScene
         var graphics = CanvasComposition.CreateCompositionGraphicsDevice(compositor, device);
         try
         {
-            var raster = await Task.Run(() => PdfRasterizer.OpenAsync(file, device, graphics, cancel), cancel);
+            var raster = await Task.Run(() => PdfRasterizer.OpenAsync(file, device, cancel, graphics), cancel);
             return new(compositor, graphics, raster);
         }
         catch { graphics.Dispose(); throw; }
     }
+#endif
 
     public void Update(Rect view, double physicalDensity, bool settled, Point viewportPixels)
     {
@@ -96,27 +101,16 @@ internal sealed class TileScene
             if (!_cache.ContainsKey(t.Key)) _requestedAt.TryAdd(t.Key, now);
 
         var pages = _plan.Where(t => t.Preview).Select(t => t.Key.Page).ToHashSet();
-        foreach (var i in _pageVisuals.Keys.Where(i => !pages.Contains(i)).ToArray())
+        foreach (var i in _pages.Keys.Where(i => !pages.Contains(i)).ToArray())
         {
             foreach (var k in _cache.Keys.Where(k => k.Page == i).ToArray()) RemoveTile(k);
-            var old = _pageVisuals[i];
-            Root.Children.Remove(old);
-            old.Clip?.Dispose();
-            old.Dispose();
-            _pageVisuals.Remove(i);
+            RemovePage(i);
             _backend.Remove(i);
         }
         foreach (int i in pages)
         {
-            if (_pageVisuals.ContainsKey(i)) continue;
-            var p = Layout.Pages[i];
-            var visual = _compositor.CreateSpriteVisual();
-            visual.Size = new((float)p.Width, (float)p.Height);
-            visual.Offset = new((float)p.X, (float)p.Y, 0);
-            visual.Brush = _paper;
-            visual.Clip = _compositor.CreateInsetClip();
-            Root.Children.InsertAtTop(visual);
-            _pageVisuals.Add(i, visual);
+            if (_pages.ContainsKey(i)) continue;
+            AddPage(i);
         }
         if (pages.Count != 0)
         {
@@ -189,9 +183,7 @@ internal sealed class TileScene
             _plan.Add(tile);
             if (_cache.TryGetValue(tile.Key, out var cached))
             {
-                var children = _pageVisuals[tile.Key.Page].Children;
-                children.Remove(cached.Visual);
-                children.InsertAtTop(cached.Visual);
+                PromoteTile(cached);
             }
             else
             {
@@ -204,16 +196,7 @@ internal sealed class TileScene
 
     private void Publish(Tile tile, RasterTile result)
     {
-        var children = _pageVisuals[tile.Key.Page].Children;
-        var brush = _compositor.CreateSurfaceBrush(result.Surface);
-        brush.Stretch = CompositionStretch.Fill;
-        var visual = _compositor.CreateSpriteVisual();
-        visual.Brush = brush;
-        visual.Size = new((float)tile.Area.Width, (float)tile.Area.Height);
-        visual.Offset = new((float)tile.Area.X, (float)tile.Area.Y, 0);
-        if (tile.Preview) children.InsertAtBottom(visual);
-        else children.InsertAtTop(visual);
-        _cache.Add(tile.Key, new(tile, visual, brush, result.Surface));
+        _cache.Add(tile.Key, PlaceTile(tile, result));
         _bytes += tile.Bytes;
         if (_bytes <= Budget) return;
         var wanted = _plan.Select(t => t.Key).ToHashSet();
@@ -227,9 +210,7 @@ internal sealed class TileScene
     private void RemoveTile(TileKey key)
     {
         if (!_cache.Remove(key, out var entry)) return;
-        _pageVisuals[key.Page].Children.Remove(entry.Visual);
-        entry.Visual.Dispose();
-        entry.Brush.Dispose();
+        UnplaceTile(entry);
         entry.Surface.Dispose();
         _bytes -= entry.Tile.Bytes;
     }
@@ -239,16 +220,63 @@ internal sealed class TileScene
         _stop.Cancel();
         await _pump;
         foreach (var key in _cache.Keys.ToArray()) RemoveTile(key);
-        Root.Children.RemoveAll();
-        foreach (var page in _pageVisuals.Values)
-        {
-            page.Clip?.Dispose();
-            page.Dispose();
-        }
+        foreach (var page in _pages.Keys.ToArray()) RemovePage(page);
+        _raster.Dispose();
+#if !DXGI_SWAP_CHAIN
         Root.Dispose();
         _paper.Dispose();
-        _raster.Dispose();
         _graphics.Dispose();
+#endif
         _stop.Dispose();
     }
+
+#if !DXGI_SWAP_CHAIN
+    private void AddPage(int index)
+    {
+        var page = Layout.Pages[index];
+        var visual = _compositor.CreateSpriteVisual();
+        visual.Size = new((float)page.Width, (float)page.Height);
+        visual.Offset = new((float)page.X, (float)page.Y, 0);
+        visual.Brush = _paper;
+        visual.Clip = _compositor.CreateInsetClip();
+        Root.Children.InsertAtTop(visual);
+        _pages.Add(index, visual);
+    }
+
+    private void RemovePage(int index)
+    {
+        if (!_pages.Remove(index, out var visual)) return;
+        Root.Children.Remove(visual);
+        visual.Clip?.Dispose();
+        visual.Dispose();
+    }
+
+    private Published PlaceTile(Tile tile, RasterTile result)
+    {
+        var children = _pages[tile.Key.Page].Children;
+        var brush = _compositor.CreateSurfaceBrush(result.Surface);
+        brush.Stretch = CompositionStretch.Fill;
+        var visual = _compositor.CreateSpriteVisual();
+        visual.Brush = brush;
+        visual.Size = new((float)tile.Area.Width, (float)tile.Area.Height);
+        visual.Offset = new((float)tile.Area.X, (float)tile.Area.Y, 0);
+        if (tile.Preview) children.InsertAtBottom(visual);
+        else children.InsertAtTop(visual);
+        return new(tile, visual, brush, result.Surface);
+    }
+
+    private void PromoteTile(Published entry)
+    {
+        var children = _pages[entry.Tile.Key.Page].Children;
+        children.Remove(entry.Visual);
+        children.InsertAtTop(entry.Visual);
+    }
+
+    private void UnplaceTile(Published entry)
+    {
+        _pages[entry.Tile.Key.Page].Children.Remove(entry.Visual);
+        entry.Visual.Dispose();
+        entry.Brush.Dispose();
+    }
+#endif
 }

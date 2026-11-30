@@ -2,12 +2,18 @@ using System.Diagnostics;
 using System.Numerics;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Effects;
+#if DXGI_SWAP_CHAIN
+using RasterSurface = Microsoft.Graphics.Canvas.CanvasRenderTarget;
+using Windows.Graphics.DirectX;
+#else
 using Microsoft.Graphics.Canvas.UI.Composition;
+using Microsoft.Graphics.DirectX;
 using Microsoft.UI.Composition;
+using RasterSurface = Microsoft.UI.Composition.CompositionDrawingSurface;
+#endif
 using Microsoft.UI;
 using Windows.Data.Pdf;
 using Windows.Foundation;
-using Microsoft.Graphics.DirectX;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
 using Windows.Storage.Streams;
@@ -15,16 +21,20 @@ using PigDocument = UglyToad.PdfPig.PdfDocument;
 
 namespace DwmPdf;
 
-internal sealed record RasterTile(CompositionDrawingSurface Surface, string Backend);
+internal sealed record RasterTile(RasterSurface Surface, string Backend);
 
 // Only one tile is rendered at a time per document. All PDF access and Win2D
-// draw sessions run on the worker, including the final GPU copy into Composition.
+// tile draw sessions run on the worker.
 internal sealed class PdfRasterizer : IDisposable
 {
     private readonly PdfDocument _pdf;
     private readonly PigDocument? _pig;
     private readonly CanvasDevice _device;
+#if DXGI_SWAP_CHAIN
+    public CanvasDevice Device => _device;
+#else
     private readonly CompositionGraphicsDevice _graphics;
+#endif
     private readonly Dictionary<int, GlyphPage> _pages = [];
     private readonly Queue<int> _pageOrder = [];
     private readonly Dictionary<GlyphOutline, PixelShaderEffect> _effects = [];
@@ -40,11 +50,23 @@ internal sealed class PdfRasterizer : IDisposable
 
     public DocumentLayout Layout { get; }
 
-    private PdfRasterizer(PdfDocument pdf, PigDocument? pig, DocumentLayout layout, CanvasDevice device,
-        CompositionGraphicsDevice graphics) => (_pdf, _pig, Layout, _device, _graphics) = (pdf, pig, layout, device, graphics);
+    private PdfRasterizer(PdfDocument pdf, PigDocument? pig, DocumentLayout layout, CanvasDevice device
+#if !DXGI_SWAP_CHAIN
+        , CompositionGraphicsDevice graphics
+#endif
+        )
+    {
+        (_pdf, _pig, Layout, _device) = (pdf, pig, layout, device);
+#if !DXGI_SWAP_CHAIN
+        _graphics = graphics;
+#endif
+    }
 
-    public static async Task<PdfRasterizer> OpenAsync(StorageFile file, CanvasDevice device,
-        CompositionGraphicsDevice graphics, CancellationToken cancel)
+    public static async Task<PdfRasterizer> OpenAsync(StorageFile file, CanvasDevice device, CancellationToken cancel
+#if !DXGI_SWAP_CHAIN
+        , CompositionGraphicsDevice graphics
+#endif
+        )
     {
         var pdf = await PdfDocument.LoadFromFileAsync(file).AsTask(cancel);
         if (pdf.PageCount == 0) throw new InvalidDataException("ページがありません。");
@@ -68,7 +90,11 @@ internal sealed class PdfRasterizer : IDisposable
             pig?.Dispose();
             pig = null;
         }
-        return new(pdf, pig, layout, device, graphics);
+        return new(pdf, pig, layout, device
+#if !DXGI_SWAP_CHAIN
+            , graphics
+#endif
+            );
     }
 
     public async Task<RasterTile> RenderAsync(Tile tile, CancellationToken cancel)
@@ -88,11 +114,20 @@ internal sealed class PdfRasterizer : IDisposable
         try
         {
             cancel.ThrowIfCancellationRequested();
+#if DXGI_SWAP_CHAIN
+            RasterSurface surface = new(_device, tile.Width, tile.Height, 96,
+                DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied);
+#else
             var surface = _graphics.CreateDrawingSurface(new(tile.Width, tile.Height),
                 DirectXPixelFormat.B8G8R8A8UIntNormalized, DirectXAlphaMode.Premultiplied);
+#endif
             try
             {
+#if DXGI_SWAP_CHAIN
+                using var ds = surface.CreateDrawingSession();
+#else
                 using var ds = CanvasComposition.CreateDrawingSession(surface);
+#endif
                 ds.Units = CanvasUnits.Pixels;
                 ds.Clear(Colors.White);
                 Rect dest = new(0, 0, tile.Width, tile.Height);

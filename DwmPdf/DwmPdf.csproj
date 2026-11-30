@@ -16,6 +16,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(UseDxgiSwapChain)' == 'true'">
+    <DefineConstants>$(DefineConstants);DXGI_SWAP_CHAIN</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <Content Include="..\manual\cases\gesture-lab.pdf" Link="Assets\gesture-lab.pdf" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\manual\cases\bitstream-vera-license.txt" Link="Assets\bitstream-vera-license.txt" CopyToOutputDirectory="PreserveNewest" />
