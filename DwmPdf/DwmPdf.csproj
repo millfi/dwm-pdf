@@ -18,7 +18,14 @@
 
   <PropertyGroup Condition="'$(UseDxgiSwapChain)' == 'true'">
     <DefineConstants>$(DefineConstants);DXGI_SWAP_CHAIN</DefineConstants>
+    <UseWinUI>false</UseWinUI>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(UseDxgiSwapChain)' == 'true'">
+    <ApplicationDefinition Remove="App.xaml" />
+    <Page Remove="App.xaml;MainWindow.xaml;MainPage.xaml" />
+    <Compile Remove="App.xaml.cs;MainWindow.xaml.cs;MainPage.xaml.cs" />
+  </ItemGroup>
 
   <ItemGroup>
     <Content Include="..\manual\cases\gesture-lab.pdf" Link="Assets\gesture-lab.pdf" CopyToOutputDirectory="PreserveNewest" />

@@ -16,7 +16,11 @@ winapp run DwmPdf -c Release --arch x64 --devtools off --detach
 winapp run DwmPdf -c Release --arch x64 -p UseDxgiSwapChain=true --devtools off --detach
 ```
 
-DXGI 版は `ScrollView` のスクロール・ズーム位置を受け取り、同じタイルを GPU 上で子 HWND のスワップチェーンに描画して `Present` する。入力と慣性は引き続き `ScrollView` が担当する。子 HWND がビューポートを覆うため、DXGI 版ではスクロールバーを非表示にしている。
+DXGI 版は Win32 のトップレベル HWND のクライアント領域全体を、1 本のスワップチェーンに描画する。高精度タッチパッドのパン、ピンチ、慣性は Direct Manipulation が処理する。ウィンドウスレッドがタイルを公開して `Present` し、ラスタライズは既存のワーカーが行う。[Microsoft の入力 API 解説](https://learn.microsoft.com/windows/win32/input-precisiontouchpad/precision-touchpad-portal)
+
+- `Ctrl+O` で PDF を開く
+- `F11` でボーダーレス全画面を切り替え、`Esc` でウィンドウ表示に戻る
+- ホイールまたは矢印キーでスクロール、`Ctrl+ホイール` でズーム、`Ctrl+0` で等倍
 
 
 ## 描画の流れ

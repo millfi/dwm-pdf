@@ -52,15 +52,15 @@ internal sealed partial class TileScene
         FrameChanged?.Invoke();
     }
 
-    public void Draw(CanvasDrawingSession drawing, Point origin)
+    public void Draw(CanvasDrawingSession drawing)
     {
         double scale = _physicalDensity;
         foreach (var (index, tiles) in _pages)
         {
             Rect page = Layout.Pages[index];
             if (!DocumentLayout.Intersects(_lastView, page)) continue;
-            double x = (page.X - _lastView.X) * scale + origin.X;
-            double y = (page.Y - _lastView.Y) * scale + origin.Y;
+            double x = (page.X - _lastView.X) * scale;
+            double y = (page.Y - _lastView.Y) * scale;
             Rect paper = new(x, y, page.Width * scale, page.Height * scale);
             drawing.FillRectangle(paper, Colors.White);
             using var clip = drawing.CreateLayer(1, paper);
