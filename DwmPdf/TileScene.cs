@@ -142,7 +142,7 @@ internal sealed partial class TileScene
             {
                 if (Delay) await Task.Delay(200, _stop.Token);
                 if (!_requestedAt.ContainsKey(tile.Key)) continue;
-                var result = await Task.Run(() => _raster.RenderAsync(tile, _stop.Token), _stop.Token);
+                var result = await Task.Run(() => _raster.Render(tile, _stop.Token), _stop.Token);
                 if (_stop.IsCancellationRequested || !_requestedAt.Remove(tile.Key, out var requested))
                 {
                     result.Surface.Dispose();

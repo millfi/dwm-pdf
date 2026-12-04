@@ -1,7 +1,6 @@
-using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Microsoft.Graphics.Canvas;
-using Microsoft.Graphics.Canvas.Effects;
 #if DXGI_SWAP_CHAIN
 using RasterSurface = Microsoft.Graphics.Canvas.CanvasRenderTarget;
 using Windows.Graphics.DirectX;
@@ -14,10 +13,8 @@ using RasterSurface = Microsoft.UI.Composition.CompositionDrawingSurface;
 using Microsoft.UI;
 using Windows.Data.Pdf;
 using Windows.Foundation;
-using Windows.Graphics.Imaging;
 using Windows.Storage;
-using Windows.Storage.Streams;
-using PigDocument = UglyToad.PdfPig.PdfDocument;
+using WinRT;
 
 namespace DwmPdf;
 
@@ -27,36 +24,28 @@ internal sealed record RasterTile(RasterSurface Surface, string Backend);
 // tile draw sessions run on the worker.
 internal sealed class PdfRasterizer : IDisposable
 {
+    private static readonly Guid IidDxgiDevice = new("54EC77FA-1377-44E6-8C32-88FD5F44C84C");
+    private static readonly Guid IidD2D1DeviceContext = new("E8F7FE7A-191C-466D-AD95-975678BDA998");
+
     private readonly PdfDocument _pdf;
-    private readonly PigDocument? _pig;
+    private readonly IPdfRendererNative _pdfRenderer;
     private readonly CanvasDevice _device;
 #if DXGI_SWAP_CHAIN
     public CanvasDevice Device => _device;
 #else
     private readonly CompositionGraphicsDevice _graphics;
 #endif
-    private readonly Dictionary<int, GlyphPage> _pages = [];
-    private readonly Queue<int> _pageOrder = [];
-    private readonly Dictionary<GlyphOutline, PixelShaderEffect> _effects = [];
     private CanvasRenderTarget? _scratch;
-    private static readonly Lazy<byte[]> Shader = new(() =>
-    {
-        using var source = typeof(PdfRasterizer).Assembly.GetManifestResourceStream("DwmPdf.Glyph.cso")
-            ?? throw new InvalidOperationException("Missing glyph shader.");
-        using var buffer = new MemoryStream();
-        source.CopyTo(buffer);
-        return buffer.ToArray();
-    });
 
     public DocumentLayout Layout { get; }
 
-    private PdfRasterizer(PdfDocument pdf, PigDocument? pig, DocumentLayout layout, CanvasDevice device
+    private PdfRasterizer(PdfDocument pdf, IPdfRendererNative pdfRenderer, DocumentLayout layout, CanvasDevice device
 #if !DXGI_SWAP_CHAIN
         , CompositionGraphicsDevice graphics
 #endif
         )
     {
-        (_pdf, _pig, Layout, _device) = (pdf, pig, layout, device);
+        (_pdf, _pdfRenderer, Layout, _device) = (pdf, pdfRenderer, layout, device);
 #if !DXGI_SWAP_CHAIN
         _graphics = graphics;
 #endif
@@ -78,132 +67,64 @@ internal sealed class PdfRasterizer : IDisposable
             sizes[i] = page.Size;
         }
         var layout = new DocumentLayout(sizes);
-        PigDocument? pig = null;
-        try
-        {
-            pig = PigDocument.Open(file.Path, new() { UseLenientParsing = false, SkipMissingFonts = false });
-            pig.AddPageFactory<GlyphPage, GlyphPageFactory>();
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            Debug.WriteLine(ex);
-            pig?.Dispose();
-            pig = null;
-        }
-        return new(pdf, pig, layout, device
+        var pdfRenderer = CreatePdfRenderer(device);
+        return new(pdf, pdfRenderer, layout, device
 #if !DXGI_SWAP_CHAIN
             , graphics
 #endif
             );
     }
 
-    public async Task<RasterTile> RenderAsync(Tile tile, CancellationToken cancel)
+    public RasterTile Render(Tile tile, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
-        CanvasBitmap bitmap;
-        bool owned = false;
-        var page = tile.Preview ? GlyphPage.Fallback : GetGlyphPage(tile.Key.Page);
-        bool glyphs = page.Glyphs.Count != 0;
-        if (glyphs)
-            bitmap = DrawGlyphs(tile, page, cancel);
-        else
-        {
-            bitmap = await RenderSystemPdf(tile, cancel);
-            owned = true;
-        }
+        CanvasBitmap? source = tile.Preview ? null : DrawSystemPdfScratch(tile);
+        cancel.ThrowIfCancellationRequested();
+#if DXGI_SWAP_CHAIN
+        RasterSurface surface = new(_device, tile.Width, tile.Height, 96,
+            DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied);
+#else
+        var surface = _graphics.CreateDrawingSurface(new(tile.Width, tile.Height),
+            DirectXPixelFormat.B8G8R8A8UIntNormalized, DirectXAlphaMode.Premultiplied);
+#endif
         try
         {
-            cancel.ThrowIfCancellationRequested();
 #if DXGI_SWAP_CHAIN
-            RasterSurface surface = new(_device, tile.Width, tile.Height, 96,
-                DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied);
+            using var ds = surface.CreateDrawingSession();
 #else
-            var surface = _graphics.CreateDrawingSurface(new(tile.Width, tile.Height),
-                DirectXPixelFormat.B8G8R8A8UIntNormalized, DirectXAlphaMode.Premultiplied);
+            using var ds = CanvasComposition.CreateDrawingSession(surface);
 #endif
-            try
+            if (source is null)
             {
-#if DXGI_SWAP_CHAIN
-                using var ds = surface.CreateDrawingSession();
-#else
-                using var ds = CanvasComposition.CreateDrawingSession(surface);
-#endif
+                ds.Clear(Colors.White);
+                RenderSystemPdf(ds, tile, 1);
+            }
+            else
+            {
                 ds.Units = CanvasUnits.Pixels;
                 ds.Clear(Colors.White);
-                Rect dest = new(0, 0, tile.Width, tile.Height);
-                Rect source;
-                if (glyphs) source = new(0, 0, tile.Width * 2, tile.Height * 2);
-                else
-                {
-                    var clipped = PageIntersection(tile);
-                    dest = new((clipped.X - tile.Area.X) * tile.Width / tile.Area.Width,
-                        (clipped.Y - tile.Area.Y) * tile.Height / tile.Area.Height,
-                        clipped.Width * tile.Width / tile.Area.Width, clipped.Height * tile.Height / tile.Area.Height);
-                    source = new(0, 0, bitmap.SizeInPixels.Width, bitmap.SizeInPixels.Height);
-                }
                 // The texel centre lies halfway between each pair in the 2x source.
-                ds.DrawImage(bitmap, dest, source, 1, CanvasImageInterpolation.Linear);
-                return new(surface, glyphs ? "GPU 輪郭" : "Windows PDF");
+                ds.DrawImage(source, new Rect(0, 0, tile.Width, tile.Height),
+                    new Rect(0, 0, tile.Width * 2, tile.Height * 2), 1, CanvasImageInterpolation.Linear);
             }
-            catch { surface.Dispose(); throw; }
+            return new(surface, "Windows PDF");
         }
-        finally { if (owned) bitmap.Dispose(); }
+        catch { surface.Dispose(); throw; }
     }
 
-    private GlyphPage GetGlyphPage(int number)
-    {
-        if (_pages.TryGetValue(number, out var page)) return page;
-        if (_pages.Count >= 4)
-        {
-            int oldest = _pageOrder.Dequeue();
-            foreach (var g in _pages[oldest].Glyphs)
-                if (_effects.Remove(g.Outline, out var effect)) effect.Dispose();
-            _pages.Remove(oldest);
-        }
-        try { page = _pig?.GetPage<GlyphPage>(number + 1) ?? GlyphPage.Fallback; }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            Debug.WriteLine(ex);
-            page = GlyphPage.Fallback;
-        }
-        _pageOrder.Enqueue(number);
-        return _pages[number] = page;
-    }
-
-    private CanvasBitmap DrawGlyphs(Tile tile, GlyphPage page, CancellationToken cancel)
+    private CanvasRenderTarget EnsureScratch()
     {
         const int side = (DocumentLayout.TilePixels + 2) * 2;
-        _scratch ??= new(_device, side, side, 96);
-        using var ds = _scratch.CreateDrawingSession();
-        ds.Units = CanvasUnits.Pixels;
+        return _scratch ??= new(_device, side, side, 96);
+    }
+
+    private CanvasBitmap DrawSystemPdfScratch(Tile tile)
+    {
+        var scratch = EnsureScratch();
+        using var ds = scratch.CreateDrawingSession();
         ds.Clear(Colors.White);
-        var density = new Vector2((float)(tile.Width * 2 / tile.Area.Width), (float)(tile.Height * 2 / tile.Area.Height));
-        var corner = new Vector2((float)tile.Area.X, (float)tile.Area.Y);
-        foreach (var glyph in page.Glyphs)
-        {
-            cancel.ThrowIfCancellationRequested();
-            var o = glyph.Outline;
-            var origin = (glyph.Origin - corner) * density;
-            var scale = glyph.Scale * density;
-            var a = origin + o.Min * scale;
-            var b = origin + o.Max * scale;
-            float l = Math.Max(0, MathF.Floor(a.X)), t = Math.Max(0, MathF.Floor(b.Y));
-            float r = Math.Min(tile.Width * 2, MathF.Ceiling(b.X)), bottom = Math.Min(tile.Height * 2, MathF.Ceiling(a.Y));
-            if (l >= r || t >= bottom) continue;
-            if (!_effects.TryGetValue(o, out var e))
-            {
-                _effects[o] = e = new(Shader.Value);
-                e.Properties["startControl"] = o.StartControl;
-                e.Properties["endDirection"] = o.EndDirection;
-                e.Properties["bandEnds"] = o.BandEnds;
-                e.Properties["bandMap"] = new Vector2(o.Min.Y, 4 / (o.Max.Y - o.Min.Y));
-            }
-            e.Properties["origin"] = origin;
-            e.Properties["inverseScale"] = Vector2.One / scale;
-            e.Properties["ink"] = glyph.Ink;
-            ds.DrawImage(e, new Vector2(l, t), new Rect(l, t, r - l, bottom - t));
-        }
-        return _scratch;
+        RenderSystemPdf(ds, tile, 2);
+        return scratch;
     }
 
     private Rect PageIntersection(Tile tile)
@@ -214,27 +135,98 @@ internal sealed class PdfRasterizer : IDisposable
         return r;
     }
 
-    private async Task<CanvasBitmap> RenderSystemPdf(Tile tile, CancellationToken cancel)
+    private void RenderSystemPdf(CanvasDrawingSession ds, Tile tile, int samples)
     {
-        using var page = _pdf.GetPage((uint)tile.Key.Page);
-        using var stream = new InMemoryRandomAccessStream();
-        var source = PageIntersection(tile);
-        int samples = tile.Preview ? 1 : 2;
-        var options = new PdfPageRenderOptions {
-            SourceRect = source,
-            DestinationWidth = (uint)Math.Max(1, Math.Round(tile.Width * samples * source.Width / tile.Area.Width)),
-            DestinationHeight = (uint)Math.Max(1, Math.Round(tile.Height * samples * source.Height / tile.Area.Height)),
-            BitmapEncoderId = BitmapEncoder.BmpEncoderId, BackgroundColor = Colors.White, IsIgnoringHighContrast = true
-        };
-        await page.RenderToStreamAsync(stream, options).AsTask(cancel);
-        stream.Seek(0);
-        return await CanvasBitmap.LoadAsync(_device, stream, 96).AsTask(cancel);
+        var clipped = PageIntersection(tile);
+        if (clipped.Width <= 0 || clipped.Height <= 0) return;
+        double scaleX = tile.Width * samples / tile.Area.Width;
+        double scaleY = tile.Height * samples / tile.Area.Height;
+        double destX = (clipped.X - tile.Area.X) * scaleX;
+        double destY = (clipped.Y - tile.Area.Y) * scaleY;
+        double destW = clipped.Width * scaleX;
+        double destH = clipped.Height * scaleY;
+        uint width = (uint)Math.Max(1, Math.Round(destW));
+        uint height = (uint)Math.Max(1, Math.Round(destH));
+        ds.Transform = new Matrix3x2(
+            (float)(destW / width), 0,
+            0, (float)(destH / height),
+            (float)destX, (float)destY);
+        try
+        {
+            using var page = _pdf.GetPage((uint)tile.Key.Page);
+            var renderParams = new PdfRenderParams(clipped, width, height);
+            var wrapper = (ICanvasResourceWrapperNative)Marshal.GetTypedObjectForIUnknown(
+                ((IWinRTObject)ds).NativeObject.ThisPtr, typeof(ICanvasResourceWrapperNative));
+            try
+            {
+                nint d2dContext = wrapper.GetNativeResource(0, 0, in IidD2D1DeviceContext);
+                try
+                {
+                    _pdfRenderer.RenderPageToDeviceContext(((IWinRTObject)page).NativeObject.ThisPtr, d2dContext, in renderParams);
+                    GC.KeepAlive(page);
+                }
+                finally { Marshal.Release(d2dContext); }
+            }
+            finally { Marshal.FinalReleaseComObject(wrapper); }
+        }
+        finally { ds.Transform = Matrix3x2.Identity; }
+    }
+
+    private static IPdfRendererNative CreatePdfRenderer(CanvasDevice device)
+    {
+        var access = (IDirect3DDxgiInterfaceAccess)Marshal.GetTypedObjectForIUnknown(
+            ((IWinRTObject)device).NativeObject.ThisPtr, typeof(IDirect3DDxgiInterfaceAccess));
+        try
+        {
+            nint dxgiDevice = access.GetInterface(in IidDxgiDevice);
+            try
+            {
+                PdfCreateRenderer(dxgiDevice, out var renderer);
+                return renderer;
+            }
+            finally { Marshal.Release(dxgiDevice); }
+        }
+        finally { Marshal.FinalReleaseComObject(access); }
     }
 
     public void Dispose()
     {
-        foreach (var effect in _effects.Values) effect.Dispose();
         _scratch?.Dispose();
-        _pig?.Dispose();
+        if (Marshal.IsComObject(_pdfRenderer)) Marshal.FinalReleaseComObject(_pdfRenderer);
+    }
+
+    [DllImport("windows.data.pdf.dll", ExactSpelling = true, PreserveSig = false)]
+    private static extern void PdfCreateRenderer(nint device, [MarshalAs(UnmanagedType.Interface)] out IPdfRendererNative renderer);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly struct PdfRenderParams(Rect source, uint width, uint height)
+    {
+        public readonly float Left = (float)source.X;
+        public readonly float Top = (float)source.Y;
+        public readonly float Right = (float)source.Right;
+        public readonly float Bottom = (float)source.Bottom;
+        public readonly uint DestinationWidth = width;
+        public readonly uint DestinationHeight = height;
+        public readonly float BackgroundR = 1, BackgroundG = 1, BackgroundB = 1, BackgroundA = 1;
+        public readonly byte IgnoreHighContrast = 1;
+    }
+
+    [ComImport, Guid("A9B3D012-3DF2-4EE3-B8D1-8695F457D3C1"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDirect3DDxgiInterfaceAccess
+    {
+        nint GetInterface(in Guid iid);
+    }
+
+    [ComImport, Guid("5F10688D-EA55-4D55-A3B0-4DDB55C0C20A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ICanvasResourceWrapperNative
+    {
+        nint GetNativeResource(nint device, float dpi, in Guid iid);
+    }
+
+    [ComImport, Guid("7D9DCD91-D277-4947-8527-07A0DAEDA94A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPdfRendererNative
+    {
+        void RenderPageToSurface();
+        void RenderPageToDeviceContext(nint pdfPage, nint d2dDeviceContext, in PdfRenderParams renderParams);
     }
 }
