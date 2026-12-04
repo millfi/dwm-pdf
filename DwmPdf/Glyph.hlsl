@@ -1,4 +1,4 @@
-// Slug-style winding test on exact quadratic outlines. One invocation per SSAA sample.
+// Analytic quadratic ray intersections in normalized outline coordinates.
 #define D2D_INPUT_COUNT 0
 #define D2D_REQUIRES_SCENE_POSITION
 #include "d2d1effecthelpers.hlsli"
@@ -7,13 +7,15 @@ float4 startControl[160];
 float4 endDirection[160];
 float4 bandEnds;
 float2 bandMap;
-float2 origin;
-float2 inverseScale;
+float2 inverseX;
+float2 inverseY;
+float2 offset;
+float evenOdd;
 float4 ink;
 
-D2D_PS_ENTRY(main)
+float coverage(float2 samplePosition)
 {
-    float2 p = (D2DGetScenePosition().xy - origin) * inverseScale;
+    float2 p = float2(dot(samplePosition, inverseX), dot(samplePosition, inverseY)) + offset;
     int band = clamp((int)floor((p.y - bandMap.x) * bandMap.y), 0, 3);
     int begin = band == 0 ? 0 : (int)bandEnds[max(0, band - 1)];
     int winding = 0;
@@ -28,5 +30,14 @@ D2D_PS_ENTRY(main)
         float x = lerp(lerp(a.x, b.x, t), lerp(b.x, c.x, t), t);
         if (x > p.x) winding += (int)endDirection[i].z;
     }
-    return winding != 0 ? ink : 0;
+    return evenOdd > 0 ? (winding & 1) : (winding != 0);
+}
+
+D2D_PS_ENTRY(main)
+{
+    float2 p = D2DGetScenePosition().xy;
+    float alpha = ink.a * 0.25 * (coverage(p + float2(-0.25, -0.25)) +
+        coverage(p + float2(0.25, -0.25)) + coverage(p + float2(-0.25, 0.25)) +
+        coverage(p + float2(0.25, 0.25)));
+    return float4(ink.rgb * alpha, alpha);
 }

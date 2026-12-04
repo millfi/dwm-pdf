@@ -64,6 +64,7 @@
     <PropertyGroup> above to opt out.
   -->
   <ItemGroup>
+    <InternalsVisibleTo Include="CorpusRender" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.0" />
@@ -71,6 +72,9 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinUIAnalyzer" Version="0.8.0" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
     <PackageReference Include="PdfPig" Version="0.1.16" />
+    <PackageReference Include="PdfPig.Filters.Dct.JpegLibrary" Version="0.1.16.1" />
+    <PackageReference Include="PdfPig.Filters.Jbig2.PdfboxJbig2" Version="0.1.16.2" />
+    <PackageReference Include="PdfPig.Filters.Jpx.OpenJpeg" Version="0.1.16.1" />
   </ItemGroup>
 
   <!--
